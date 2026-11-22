@@ -10,6 +10,8 @@
    6. Trading action: Confirm
    7. Click ADD
 
+   The SHARE button makes a proof card image for Instagram.
+
    The P&L stays through page refreshes, broker stalls, logouts and
    new days. It only clears when you click Reset on the card.
 
@@ -102,6 +104,12 @@ class MyIndicator extends UserDefinedIndicator {
             this.removeHTML();
             clearTimeout(this.$moveTimer);
             this.$moveTimer = setTimeout(function() { self._placeFrame(); }, 150);
+            return;
+        }
+
+        // Share button clicked on card
+        if (msg.action === "proofCard") {
+            this._openProofCard();
             return;
         }
 
@@ -230,15 +238,6 @@ class MyIndicator extends UserDefinedIndicator {
         var currency = acct.currencySymbol || acct.depositCurrency || this.$currency || "$";
         this.$currency = currency;
 
-        var accountType = "active";
-        var name = String(acct.accountName || acct.name || acct.login || acct.id || "").toLowerCase();
-        if (name.indexOf("dem") === 0 || name.indexOf("demo") >= 0 || acct.isDemo === true) {
-            accountType = "demo";
-        } else if (name.indexOf("ecn") === 0 || name.indexOf("live") === 0 ||
-                   name.indexOf("real") === 0 || acct.isDemo === false) {
-            accountType = "live";
-        }
-
         var features = acct.features || {};
         var key = (features.platformInstance || "") + ":" + acct.accountId;
         var now = Date.now();
@@ -264,6 +263,16 @@ class MyIndicator extends UserDefinedIndicator {
         var realised = (balance - floating) - rec.o;
         var total    = realised + floating;
         var p        = this.$lastParams || {};
+        var kind     = this._accountKind(acct);
+
+        this.$proof = {
+            total:    this._pnl(total, currency),
+            totalRaw: total,
+            balance:  currency + this._num(balance),
+            pct:      rec.o > 0 ? total / rec.o * 100 : null,
+            since:    rec.s,
+            account:  kind
+        };
 
         this.$lastMsg = {
             acctName:    p.accountName || "Profit Stats",
@@ -274,9 +283,215 @@ class MyIndicator extends UserDefinedIndicator {
             total:       this._pnl(total, currency),
             totalRaw:    total,
             since:       rec.s,
-            accountType: accountType
+            accountType: kind || "active"
         };
         this.sendHTMLMessage(this.$lastMsg);
+    }
+
+    // ── Proof card ───────────────────────────────────────────
+
+    // DEM = demo, ECN = live. The caption is a name the user types in, so it
+    // can mark an account as demo but can never earn the LIVE badge.
+    _accountKind(acct) {
+        var features = acct.features || {};
+        var broker = [acct.accountId, features.platformInstance, acct.accountName, acct.name, acct.login, acct.id]
+            .map(function(v) { return String(v === undefined || v === null ? "" : v); });
+        var all = broker.concat(String(acct.caption || ""));
+        var isDemo = all.some(function(v) { return /(^|[^a-z])(dem|practice|paper)/i.test(v); });
+        if (isDemo || acct.isDemo === true) return "demo";
+        var isLive = broker.some(function(v) { return /(^|[^a-z])(ecn|live|real)/i.test(v); });
+        return isLive ? "live" : "";
+    }
+
+    _openProofCard() {
+        if (!this.$proof) return;
+        var data = JSON.stringify(this.$proof).replace(/</g, "\\u003c");
+        var html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+* { box-sizing:border-box; margin:0; padding:0; }
+html, body { height:100%; background:#050b1c; font-family:'Inter',Arial,sans-serif; color:#fff; }
+body { display:flex; flex-direction:column; align-items:center; gap:10px; padding:12px; overflow:hidden; }
+#img { flex:1; min-height:0; max-width:100%; object-fit:contain; border-radius:10px; display:block; }
+#save, #backup {
+  display:block; width:100%; max-width:380px; padding:12px; border-radius:10px;
+  background:#3ddc84; color:#07122b; font-size:14px; font-weight:800; text-align:center;
+  text-decoration:none; cursor:pointer;
+}
+#backup { background:transparent; color:#3ddc84; border:1px solid rgba(61,220,132,0.5); padding:9px; font-size:12px; font-weight:700; }
+#save[disabled], #backup[disabled] { opacity:0.5; cursor:default; }
+#hint { font-size:11px; color:rgba(255,255,255,0.55); text-align:center; }
+</style></head>
+<body>
+<img id="img" alt="Proof card">
+<button id="save" style="border:0;font-family:inherit">Download image</button>
+<button id="backup" style="font-family:inherit">Backup download</button>
+<div id="hint">If the image won't open, use Backup download. It saves a small file. Open it and your PNG saves automatically.</div>
+<canvas id="c" width="1080" height="1350" style="display:none"></canvas>
+<script>
+var D = ${data};
+var NAVY_TOP = '#0d2150', NAVY_BOTTOM = '#050b1c', GREEN = '#3ddc84', RED = '#ff5a5a';
+var FONT = "Inter, Arial, sans-serif";
+var c = document.getElementById('c'), x = c.getContext('2d');
+var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function today() {
+  var d = new Date();
+  var days = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  return days[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+}
+function font(weight, size) { x.font = weight + ' ' + size + 'px ' + FONT; }
+function spaced(text, sp) { try { x.letterSpacing = sp + 'px'; } catch (e) {} return text; }
+function round(rx, ry, w, h, r) {
+  x.beginPath(); x.moveTo(rx + r, ry); x.arcTo(rx + w, ry, rx + w, ry + h, r);
+  x.arcTo(rx + w, ry + h, rx, ry + h, r); x.arcTo(rx, ry + h, rx, ry, r);
+  x.arcTo(rx, ry, rx + w, ry, r); x.closePath();
+}
+function draw() {
+  var win = D.totalRaw >= 0, col = D.totalRaw > 0 ? GREEN : D.totalRaw < 0 ? RED : '#ffffff';
+  var g = x.createLinearGradient(0, 0, 1080, 1350);
+  g.addColorStop(0, NAVY_TOP); g.addColorStop(1, NAVY_BOTTOM);
+  x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
+
+  // Glow behind the number
+  var r = x.createRadialGradient(540, 635, 40, 540, 635, 620);
+  r.addColorStop(0, D.totalRaw < 0 ? 'rgba(255,90,90,0.16)' : 'rgba(61,220,132,0.17)');
+  r.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = r; x.fillRect(0, 0, 1080, 1350);
+
+  // Fine diagonal lines
+  x.save(); x.strokeStyle = 'rgba(255,255,255,0.025)'; x.lineWidth = 2;
+  for (var i = -1350; i < 1080; i += 54) { x.beginPath(); x.moveTo(i, 1350); x.lineTo(i + 1350, 0); x.stroke(); }
+  x.restore();
+
+  // Lime rule along the top
+  x.fillStyle = GREEN; x.fillRect(0, 0, 1080, 10);
+
+  // Title
+  x.textBaseline = 'alphabetic'; x.textAlign = 'left'; x.fillStyle = '#ffffff';
+  font(800, 40); x.fillText(spaced('P&L CARD', 6), 80, 124);
+  spaced('', 0);
+
+  // Account badge, only when the platform says which it is
+  if (D.account) {
+    var label = D.account === 'demo' ? 'DEMO ACCOUNT' : 'LIVE ACCOUNT';
+    var bc = D.account === 'demo' ? RED : GREEN;
+    font(800, 24); spaced('', 3);
+    var bw = x.measureText(label).width + 56;
+    round(1000 - bw, 84, bw, 56, 28); x.strokeStyle = bc; x.lineWidth = 3; x.stroke();
+    x.fillStyle = bc; x.textAlign = 'center'; x.fillText(label, 1000 - bw / 2, 121);
+    spaced('', 0);
+  }
+
+  // Label
+  x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.62)';
+  font(700, 34); x.fillText(spaced(D.totalRaw > 0 ? 'TOTAL PROFIT' : D.totalRaw < 0 ? 'TOTAL LOSS' : 'TOTAL P&L', 8), 540, 470);
+  spaced('', 0);
+
+  // The number, sized to fit
+  var size = 190; font(900, size);
+  while (x.measureText(D.total).width > 920 && size > 60) { size -= 4; font(900, size); }
+  x.fillStyle = col; spaced('', -3);
+  x.fillText(D.total, 540, 665 + (190 - size) * -0.3);
+  spaced('', 0);
+
+  // Percent
+  if (D.pct !== null) {
+    var pct = (D.pct > 0 ? '+' : '') + D.pct.toFixed(2) + '%';
+    font(800, 46);
+    var pw = x.measureText(pct).width + 72;
+    round(540 - pw / 2, 725, pw, 84, 42);
+    x.fillStyle = D.totalRaw < 0 ? 'rgba(255,90,90,0.14)' : 'rgba(61,220,132,0.14)'; x.fill();
+    x.fillStyle = col; x.textAlign = 'center'; x.fillText(pct, 540, 784);
+  }
+
+  // Date and balance
+  x.strokeStyle = 'rgba(255,255,255,0.14)'; x.lineWidth = 2;
+  x.beginPath(); x.moveTo(80, 925); x.lineTo(1000, 925); x.stroke();
+  function row(y, k, v) {
+    x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.5)'; font(600, 30); x.fillText(k, 80, y);
+    x.textAlign = 'right'; x.fillStyle = '#ffffff'; font(700, 32); x.fillText(v, 1000, y);
+  }
+  row(993, 'Date', today());
+  x.beginPath(); x.moveTo(80, 1045); x.lineTo(1000, 1045);
+  x.stroke();
+  x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.5)'; font(600, 30); x.fillText('Balance', 80, 1118);
+  x.textAlign = 'right'; x.fillStyle = '#ffffff'; font(800, 48); x.fillText(D.balance, 1000, 1122);
+  x.beginPath(); x.moveTo(80, 1165); x.lineTo(1000, 1165); x.stroke();
+
+  // Footer
+  x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.42)'; font(500, 22);
+  x.fillText('Trading involves risk of loss. Past results do not guarantee future results.', 540, 1255);
+
+  var url = c.toDataURL('image/png');
+  document.getElementById('img').src = url;
+  var d = new Date();
+  var base = 'proof-card-' + d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  var b64 = url.split(',')[1];
+  // This pop-up can't download by itself, so the indicator does it through the platform
+  document.getElementById('save').onclick = function() {
+    window.parent.postMessage({action: 'downloadPng', name: base + '.png', b64: b64}, '*');
+  };
+  document.getElementById('backup').onclick = function() {
+    window.parent.postMessage({action: 'downloadPage', name: base + '.html', b64: b64, png: base + '.png'}, '*');
+  };
+}
+window.addEventListener('message', function(e) {
+  if (typeof e.data === 'string') document.getElementById('hint').textContent = e.data;
+});
+// Wait for the font, but never hold up the image for long
+var waited = false;
+function go() { if (!waited) { waited = true; draw(); } }
+try {
+  Promise.all([document.fonts.load('900 190px Inter'), document.fonts.load('800 42px Inter'), document.fonts.load('600 30px Inter')]).then(go, go);
+} catch (e) { go(); }
+setTimeout(go, 2500);
+</script>
+</body></html>`;
+
+        var self = this;
+        try {
+            Framework.CreateHtmlDialog({
+                title:        "Proof Card",
+                html:         html,
+                noStandardCss: true,
+                windowWidth:  "480px",
+                windowHeight: "760px"
+            }, function(Msg) {
+                if (Msg && Msg.update) self._proofDownload(Msg.update, Msg.widgetId);
+            });
+        } catch (e) {
+            this.createToast({title: "Proof card", text: "Couldn't open the proof card on this chart."});
+        }
+    }
+
+    _proofDownload(req, dialogId) {
+        if (!req || !req.b64) return;
+        var note = "";
+        try {
+            if (req.action === "downloadPng") {
+                // Image as base64 text, marked so the platform can turn it back into a picture
+                Framework.CreateDownload({fileName: req.name, mimeType: "image/png;base64", data: req.b64});
+                note = "Sent to your downloads. If the image won't open, use Backup download.";
+            } else if (req.action === "downloadPage") {
+                // Plain text page holding the image, which saves it when opened
+                var src = "data:image/png;base64," + req.b64;
+                Framework.CreateDownload({
+                    fileName: req.name,
+                    mimeType: "text/html",
+                    data: "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Proof Card</title></head>" +
+                          "<body style='margin:0;background:#050b1c;text-align:center'>" +
+                          "<a id='a' href='" + src + "' download='" + req.png + "'>" +
+                          "<img src='" + src + "' style='max-height:100vh;max-width:100%'></a>" +
+                          "<script>document.getElementById('a').click();</" + "script></body></html>"
+                });
+                note = "Sent to your downloads. Open that file and your PNG saves automatically.";
+            }
+        } catch (e) {
+            note = "This platform blocked the download. Use Win+Shift+S to snip the image for now.";
+        }
+        try { if (note) Framework.SendHtmlDialogUpdate(dialogId, note); } catch (e) {}
     }
 
     _buildCard() {
@@ -323,6 +538,12 @@ html, body {
   cursor: pointer; padding: 0 2px; line-height: 1; font-family: inherit;
 }
 .mbtn:hover { color: rgba(255,255,255,0.7); }
+.share-btn {
+  color: #3ddc84; font-size: 9px; font-weight: 700; letter-spacing: 0.8px;
+  background: rgba(255,255,255,0.06); border-radius: 5px;
+  padding: 3px 7px; margin-right: 6px;
+}
+.share-btn:hover { color: #3ddc84; background: rgba(255,255,255,0.12); }
 #minibar {
   display: none; padding: 9px 14px;
   align-items: center; justify-content: space-between;
@@ -333,11 +554,12 @@ html, body {
 .mini-val.neu { color: rgba(255,255,255,0.5); }
 #cnt { padding: 12px 14px 0; display: flex; flex-direction: column; gap: 9px; }
 .toprow { display: flex; align-items: center; justify-content: space-between; }
-.aname  { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: rgba(255,255,255,0.4); }
+.aname  { font-size: 10px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: rgba(255,255,255,0.4); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 8px; }
 .badge  {
-  display: flex; align-items: center; gap: 5px;
-  border-radius: 20px; padding: 3px 9px;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+  display: flex; align-items: center; gap: 4px;
+  border-radius: 20px; padding: 3px 7px;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.3px;
+  flex-shrink: 0; white-space: nowrap;
   border: 1px solid rgba(61,220,132,0.35);
   background: rgba(61,220,132,0.1);
   color: #3ddc84;
@@ -407,12 +629,15 @@ html, body {
       <div class="dot"></div><div class="dot"></div>
       <div class="dot"></div><div class="dot"></div>
     </div>
-    <button class="mbtn" id="mbtn" onclick="toggleMin()">—</button>
+    <div style="display:flex;align-items:center">
+      <button class="mbtn share-btn" onclick="doShare()" id="share-btn">SHARE</button>
+      <button class="mbtn" id="mbtn" onclick="toggleMin()">—</button>
+    </div>
   </div>
 
   <div id="minibar">
     <div style="display:flex;align-items:center;gap:7px">
-      <span class="pdot"></span>
+      <span class="pdot" id="mdot"></span>
       <span class="mini-val neu" id="mini-v">$0.00</span>
     </div>
     <button class="mbtn" onclick="toggleMin()">＋</button>
@@ -470,6 +695,11 @@ function updateDate() {
 }
 updateDate();
 setInterval(updateDate, 60000);
+
+// ── Share ─────────────────────────────────────────────────
+function doShare() {
+  window.parent.postMessage({action:'proofCard'}, '*');
+}
 
 // ── Reset ─────────────────────────────────────────────────
 function doReset() {
@@ -569,11 +799,12 @@ window.addEventListener('message', function(e) {
   if (d.accountType) {
     var btxt=document.getElementById('btxt'), bdot2=document.getElementById('bdot'), badge2=document.getElementById('badge');
     var col,lbl;
-    if      (d.accountType==='demo') { col='#f59e0b'; lbl='DEMO'; }
-    else if (d.accountType==='live') { col='#3ddc84'; lbl='LIVE'; }
+    if      (d.accountType==='demo') { col='#ff5252'; lbl='DEMO ACCOUNT'; }
+    else if (d.accountType==='live') { col='#3ddc84'; lbl='LIVE ACCOUNT'; }
     else                              { col='#3ddc84'; lbl='ACTIVE'; }
     btxt.textContent=lbl; bdot2.style.background=col; bdot2.style.boxShadow='0 0 5px '+col;
     badge2.style.color=col; badge2.style.borderColor=col; badge2.style.background='rgba('+hexRgb(col)+',0.10)';
+    var mdot=document.getElementById('mdot'); mdot.style.background=col; mdot.style.boxShadow='0 0 5px '+col;
   }
 });
 
