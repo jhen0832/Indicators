@@ -10,7 +10,8 @@
    6. Trading action: Confirm
    7. Click ADD
 
-   The SHARE button makes a proof card image for Instagram.
+   The SHARE button makes a proof card image for Instagram, with a
+   breakdown of P&L by instrument since the last Reset.
 
    The P&L stays through page refreshes, broker stalls, logouts and
    new days. It only clears when you click Reset on the card.
@@ -47,10 +48,18 @@ class MyIndicator extends UserDefinedIndicator {
         this.$catDirty    = false;
         this.$resetWanted = false;
         this.$startedAt   = Date.now();
+        this.$histLoaded  = false;
 
         this._loadSaved();
 
         var self = this;
+
+        // Closed trades for the instrument breakdown. The platform keeps
+        // adding newly closed trades after this first request.
+        try {
+            Framework.RequestAccountHistory(function() { self.$histLoaded = true; });
+        } catch (e) {}
+
         setInterval(function() { self._tick(); }, 1000);
 
         return {
@@ -244,7 +253,7 @@ class MyIndicator extends UserDefinedIndicator {
 
         if (this.$resetWanted) {
             this.$resetWanted = false;
-            this.$store[key] = {o: balance - floating, t: now, s: now};
+            this.$store[key] = {o: balance + floating, t: now, s: now, b: this._openNets()};
             this._persist();
         }
 
@@ -255,14 +264,16 @@ class MyIndicator extends UserDefinedIndicator {
             if (!settled && now - this.$startedAt < PNL_LOAD_WAIT) return;
 
             // t:0 means saved data that arrives late still takes priority
-            rec = {o: balance - floating, t: settled ? now : 0, s: now};
+            rec = {o: balance + floating, t: settled ? now : 0, s: now, b: this._openNets()};
             this.$store[key] = rec;
             this._persist();
         }
 
-        var realised = (balance - floating) - rec.o;
-        var total    = realised + floating;
+        // Balance doesn't include open trades, so the P&L is equity
+        // (balance + floating) compared with equity at the last Reset
+        var total    = (balance + floating) - rec.o;
         var p        = this.$lastParams || {};
+        this.$rec    = rec;
 
         this.$proof = {
             total:    this._pnl(total, currency),
@@ -287,8 +298,66 @@ class MyIndicator extends UserDefinedIndicator {
 
     // ── Proof card ───────────────────────────────────────────
 
+    // Net P&L of each open trade right now, by order ID
+    _openNets() {
+        var b = {};
+        try {
+            Framework.Orders.forEach(function(id, o) {
+                if (o && FXB.OrderTypes.IsMarket(o.orderType)) {
+                    b[id] = (o.profit || 0) + (o.swap || 0) + (o.commission || 0);
+                }
+            });
+        } catch (e) {}
+        return b;
+    }
+
+    // P&L by instrument since the last Reset: trades closed since then plus
+    // open trades, less what each trade already showed at the Reset.
+    // Anything left over (deposits, withdrawals, adjustments) becomes "Other"
+    // so the rows always add up to the total.
+    _breakdown(rec, total, currency) {
+        if (!rec || !this.$histLoaded) return null;
+        var base = rec.b || {}, since = rec.s, by = {}, self = this;
+
+        function add(id, o, isOpen) {
+            if (!o || FXB.OrderTypes.IsCredit(o.orderType) || !FXB.OrderTypes.IsMarket(o.orderType)) return;
+            if (!isOpen && !(o.closeTime >= since)) return;
+            var net = (o.profit || 0) + (o.swap || 0) + (o.commission || 0);
+            if (base[id] !== undefined) net -= base[id];
+            var name = String(o.instrumentId);
+            try {
+                var ins = Framework.Instruments.get(o.instrumentId);
+                if (ins && ins.caption) name = ins.caption;
+            } catch (e) {}
+            by[name] = (by[name] || 0) + net;
+        }
+        try {
+            Framework.TradeHistory.forEach(function(id, o) { add(id, o, false); });
+            Framework.Orders.forEach(function(id, o) { add(id, o, true); });
+        } catch (e) { return null; }
+
+        var rows = Object.keys(by).map(function(n) { return {n: n, v: by[n]}; });
+        if (!rows.length) return null;
+        rows.sort(function(a, b) { return Math.abs(b.v) - Math.abs(a.v); });
+
+        var sum = rows.reduce(function(a, r) { return a + r.v; }, 0);
+        var other = total - sum;
+        var hasOther = Math.abs(other) >= 0.05;
+        var max = hasOther ? 3 : 4;
+        if (rows.length > max) {
+            var rest = rows.splice(max - 1);
+            rows.push({n: "+" + rest.length + " more", v: rest.reduce(function(a, r) { return a + r.v; }, 0)});
+        }
+        if (hasOther) rows.push({n: "Other", v: other});
+
+        return rows.map(function(r) {
+            return {n: r.n, v: self._pnl(r.v, currency), raw: r.v};
+        });
+    }
+
     _openProofCard() {
         if (!this.$proof) return;
+        this.$proof.legs = this._breakdown(this.$rec, this.$proof.totalRaw, this.$currency);
         var data = JSON.stringify(this.$proof).replace(/</g, "\\u003c");
         var html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -339,7 +408,8 @@ function draw() {
   x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
 
   // Glow behind the number
-  var r = x.createRadialGradient(540, 635, 40, 540, 635, 620);
+  var gy = D.legs && D.legs.length ? 430 + (4 - D.legs.length) * 29 : 635;
+  var r = x.createRadialGradient(540, gy, 40, 540, gy, 620);
   r.addColorStop(0, D.totalRaw < 0 ? 'rgba(255,90,90,0.16)' : 'rgba(61,220,132,0.17)');
   r.addColorStop(1, 'rgba(0,0,0,0)');
   x.fillStyle = r; x.fillRect(0, 0, 1080, 1350);
@@ -357,16 +427,21 @@ function draw() {
   font(800, 40); x.fillText(spaced('P&L CARD', 6), 80, 124);
   spaced('', 0);
 
+  var legs = D.legs || [];
+  var n = legs.length;
+  var off = n ? (4 - n) * 29 : 0;
+  var labY = n ? 280 + off : 470, numY = n ? 450 + off : 665, numMax = n ? 170 : 190, pillY = n ? 495 + off : 725;
+
   // Label
   x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.62)';
-  font(700, 34); x.fillText(spaced(D.totalRaw > 0 ? 'TOTAL PROFIT' : D.totalRaw < 0 ? 'TOTAL LOSS' : 'TOTAL P&L', 8), 540, 470);
+  font(700, 34); x.fillText(spaced(D.totalRaw > 0 ? 'TOTAL PROFIT' : D.totalRaw < 0 ? 'TOTAL LOSS' : 'TOTAL P&L', 8), 540, labY);
   spaced('', 0);
 
   // The number, sized to fit
-  var size = 190; font(900, size);
+  var size = numMax; font(900, size);
   while (x.measureText(D.total).width > 920 && size > 60) { size -= 4; font(900, size); }
   x.fillStyle = col; spaced('', -3);
-  x.fillText(D.total, 540, 665 + (190 - size) * -0.3);
+  x.fillText(D.total, 540, numY - (numMax - size) * 0.3);
   spaced('', 0);
 
   // Percent
@@ -374,24 +449,58 @@ function draw() {
     var pct = (D.pct > 0 ? '+' : '') + D.pct.toFixed(2) + '%';
     font(800, 46);
     var pw = x.measureText(pct).width + 72;
-    round(540 - pw / 2, 725, pw, 84, 42);
+    round(540 - pw / 2, pillY, pw, 84, 42);
     x.fillStyle = D.totalRaw < 0 ? 'rgba(255,90,90,0.14)' : 'rgba(61,220,132,0.14)'; x.fill();
-    x.fillStyle = col; x.textAlign = 'center'; x.fillText(pct, 540, 784);
+    x.fillStyle = col; x.textAlign = 'center'; x.fillText(pct, 540, pillY + 59);
   }
 
-  // Date and balance
-  x.strokeStyle = 'rgba(255,255,255,0.14)'; x.lineWidth = 2;
-  x.beginPath(); x.moveTo(80, 925); x.lineTo(1000, 925); x.stroke();
+  function hline(y) {
+    x.strokeStyle = 'rgba(255,255,255,0.14)'; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(80, y); x.lineTo(1000, y); x.stroke();
+  }
   function row(y, k, v) {
     x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.5)'; font(600, 30); x.fillText(k, 80, y);
     x.textAlign = 'right'; x.fillStyle = '#ffffff'; font(700, 32); x.fillText(v, 1000, y);
   }
-  row(993, 'Date', today());
-  x.beginPath(); x.moveTo(80, 1045); x.lineTo(1000, 1045);
-  x.stroke();
-  x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.5)'; font(600, 30); x.fillText('Balance', 80, 1118);
-  x.textAlign = 'right'; x.fillStyle = '#ffffff'; font(800, 48); x.fillText(D.balance, 1000, 1122);
-  x.beginPath(); x.moveTo(80, 1165); x.lineTo(1000, 1165); x.stroke();
+  function balanceRow(y) {
+    x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.5)'; font(600, 30); x.fillText('Balance', 80, y);
+    x.textAlign = 'right'; x.fillStyle = '#ffffff'; font(800, 48); x.fillText(D.balance, 1000, y + 4);
+  }
+  function fit(t, w) {
+    if (x.measureText(t).width <= w) return t;
+    while (t.length > 1 && x.measureText(t + '…').width > w) t = t.slice(0, -1);
+    return t + '…';
+  }
+
+  if (n) {
+    // Breakdown by instrument
+    var boxY = 615 + off, boxH = 150 + 58 * (n - 1);
+    round(80, boxY, 920, boxH, 24);
+    x.fillStyle = 'rgba(255,255,255,0.04)'; x.fill();
+    x.strokeStyle = 'rgba(255,255,255,0.08)'; x.lineWidth = 2; x.stroke();
+    x.textAlign = 'left'; x.fillStyle = 'rgba(255,255,255,0.45)'; font(700, 22); spaced('', 4);
+    x.fillText('BY INSTRUMENT', 120, boxY + 53);
+    spaced('', 0);
+    legs.forEach(function(l, k) {
+      var y = boxY + 120 + k * 58;
+      var dim = l.n === 'Other' || l.n.charAt(0) === '+';
+      font(800, 34); x.textAlign = 'right';
+      x.fillStyle = l.raw > 0 ? GREEN : l.raw < 0 ? RED : '#ffffff';
+      x.fillText(l.v, 960, y);
+      var vw = x.measureText(l.v).width;
+      font(700, 34); x.textAlign = 'left'; x.fillStyle = dim ? 'rgba(255,255,255,0.55)' : '#ffffff';
+      x.fillText(fit(l.n, 840 - vw - 40), 120, y);
+    });
+
+    hline(975); row(1035, 'Date', today());
+    hline(1080); balanceRow(1150);
+    hline(1195);
+  } else {
+    // No trades to break down: the original layout
+    hline(925); row(993, 'Date', today());
+    hline(1045); balanceRow(1118);
+    hline(1165);
+  }
 
   // Footer
   x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.42)'; font(500, 22);
