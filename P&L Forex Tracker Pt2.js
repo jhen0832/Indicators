@@ -263,15 +263,13 @@ class MyIndicator extends UserDefinedIndicator {
         var realised = (balance - floating) - rec.o;
         var total    = realised + floating;
         var p        = this.$lastParams || {};
-        var kind     = this._accountKind(acct);
 
         this.$proof = {
             total:    this._pnl(total, currency),
             totalRaw: total,
             balance:  currency + this._num(balance),
             pct:      rec.o > 0 ? total / rec.o * 100 : null,
-            since:    rec.s,
-            account:  kind
+            since:    rec.s
         };
 
         this.$lastMsg = {
@@ -282,26 +280,12 @@ class MyIndicator extends UserDefinedIndicator {
             floatingRaw: floating,
             total:       this._pnl(total, currency),
             totalRaw:    total,
-            since:       rec.s,
-            accountType: kind || "active"
+            since:       rec.s
         };
         this.sendHTMLMessage(this.$lastMsg);
     }
 
     // ── Proof card ───────────────────────────────────────────
-
-    // DEM = demo, ECN = live. The caption is a name the user types in, so it
-    // can mark an account as demo but can never earn the LIVE badge.
-    _accountKind(acct) {
-        var features = acct.features || {};
-        var broker = [acct.accountId, features.platformInstance, acct.accountName, acct.name, acct.login, acct.id]
-            .map(function(v) { return String(v === undefined || v === null ? "" : v); });
-        var all = broker.concat(String(acct.caption || ""));
-        var isDemo = all.some(function(v) { return /(^|[^a-z])(dem|practice|paper)/i.test(v); });
-        if (isDemo || acct.isDemo === true) return "demo";
-        var isLive = broker.some(function(v) { return /(^|[^a-z])(ecn|live|real)/i.test(v); });
-        return isLive ? "live" : "";
-    }
 
     _openProofCard() {
         if (!this.$proof) return;
@@ -372,17 +356,6 @@ function draw() {
   x.textBaseline = 'alphabetic'; x.textAlign = 'left'; x.fillStyle = '#ffffff';
   font(800, 40); x.fillText(spaced('P&L CARD', 6), 80, 124);
   spaced('', 0);
-
-  // Account badge, only when the platform says which it is
-  if (D.account) {
-    var label = D.account === 'demo' ? 'DEMO ACCOUNT' : 'LIVE ACCOUNT';
-    var bc = D.account === 'demo' ? RED : GREEN;
-    font(800, 24); spaced('', 3);
-    var bw = x.measureText(label).width + 56;
-    round(1000 - bw, 84, bw, 56, 28); x.strokeStyle = bc; x.lineWidth = 3; x.stroke();
-    x.fillStyle = bc; x.textAlign = 'center'; x.fillText(label, 1000 - bw / 2, 121);
-    spaced('', 0);
-  }
 
   // Label
   x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,0.62)';
@@ -554,16 +527,8 @@ html, body {
 .mini-val.neu { color: rgba(255,255,255,0.5); }
 #cnt { padding: 12px 14px 0; display: flex; flex-direction: column; gap: 9px; }
 .toprow { display: flex; align-items: center; justify-content: space-between; }
+.aname-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .aname  { font-size: 10px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: rgba(255,255,255,0.4); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 8px; }
-.badge  {
-  display: flex; align-items: center; gap: 4px;
-  border-radius: 20px; padding: 3px 7px;
-  font-size: 9px; font-weight: 700; letter-spacing: 0.3px;
-  flex-shrink: 0; white-space: nowrap;
-  border: 1px solid rgba(61,220,132,0.35);
-  background: rgba(61,220,132,0.1);
-  color: #3ddc84;
-}
 .pdot {
   width: 7px; height: 7px; border-radius: 50%;
   background: #3ddc84; box-shadow: 0 0 5px #3ddc84;
@@ -645,10 +610,9 @@ html, body {
 
   <div id="cnt">
     <div class="toprow">
-      <span class="aname" id="aname">PROFIT STATS</span>
-      <div class="badge" id="badge">
+      <div class="aname-wrap">
         <span class="pdot" id="bdot"></span>
-        <span id="btxt">ACTIVE</span>
+        <span class="aname" id="aname">PROFIT STATS</span>
       </div>
     </div>
 
@@ -779,12 +743,7 @@ window.addEventListener('message', function(e) {
   var d=e.data; if(!d) return;
 
   if (d.accent) {
-    var rgb=hexRgb(d.accent);
     document.getElementById('abar').style.background=d.accent;
-    var bdot=document.getElementById('bdot'), badge=document.getElementById('badge');
-    bdot.style.background=d.accent; bdot.style.boxShadow='0 0 5px '+d.accent;
-    badge.style.color=d.accent; badge.style.borderColor='rgba('+rgb+',0.35)';
-    badge.style.background='rgba('+rgb+',0.10)';
   }
   if (d.since) document.getElementById('since').textContent=sinceText(d.since);
   if (d.acctName) document.getElementById('aname').textContent=d.acctName.toUpperCase();
@@ -795,16 +754,6 @@ window.addEventListener('message', function(e) {
   }
   if (d.floating!==undefined) {
     var f=document.getElementById('flt'); f.textContent=d.floating; f.className='flt-val '+cls(d.floatingRaw||0);
-  }
-  if (d.accountType) {
-    var btxt=document.getElementById('btxt'), bdot2=document.getElementById('bdot'), badge2=document.getElementById('badge');
-    var col,lbl;
-    if      (d.accountType==='demo') { col='#ff5252'; lbl='DEMO ACCOUNT'; }
-    else if (d.accountType==='live') { col='#3ddc84'; lbl='LIVE ACCOUNT'; }
-    else                              { col='#3ddc84'; lbl='ACTIVE'; }
-    btxt.textContent=lbl; bdot2.style.background=col; bdot2.style.boxShadow='0 0 5px '+col;
-    badge2.style.color=col; badge2.style.borderColor=col; badge2.style.background='rgba('+hexRgb(col)+',0.10)';
-    var mdot=document.getElementById('mdot'); mdot.style.background=col; mdot.style.boxShadow='0 0 5px '+col;
   }
 });
 
